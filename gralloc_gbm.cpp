@@ -44,6 +44,7 @@
 #include "gralloc_gbm_priv.h"
 #include <android/gralloc_handle.h>
 
+#include <atomic>
 #include <unordered_map>
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
@@ -146,14 +147,35 @@ static int gralloc_gbm_get_bpp(int format)
 	return bpp;
 }
 
-static unsigned int get_pipe_bind(int usage)
+/* Experimental compatibility mode: request linear backing storage, while
+ * preserving the actual modifier returned by Mesa. The standalone diagnostic
+ * artifact enables this at build time, even if the boot property is missing.
+ */
+#ifndef REDROID_GBM_FORCE_LINEAR_DEFAULT
+#define REDROID_GBM_FORCE_LINEAR_DEFAULT 0
+#endif
+
+static bool force_linear_enabled()
+{
+	static const bool enabled = [] {
+		char value[PROPERTY_VALUE_MAX];
+		property_get("ro.boot.redroid_gbm_force_linear", value,
+		             REDROID_GBM_FORCE_LINEAR_DEFAULT ? "1" : "0");
+		if (!strcmp(value, "0"))
+			return false;
+		if (!strcmp(value, "1"))
+			return true;
+		return REDROID_GBM_FORCE_LINEAR_DEFAULT != 0;
+	}();
+	return enabled;
+}
+
+static unsigned int get_pipe_bind(int usage, bool force_linear)
 {
 	unsigned int bind = 0;
 
-	if (usage & (GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN))
+	if (force_linear || (usage & (GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN)))
 		bind |= GBM_BO_USE_LINEAR;
-	if (usage & GRALLOC_USAGE_CURSOR)
-		;//bind |= GBM_BO_USE_CURSOR;
 	if (usage & (GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_TEXTURE))
 		bind |= GBM_BO_USE_RENDERING;
 	if (usage & GRALLOC_USAGE_HW_FB)
@@ -194,6 +216,16 @@ static struct gbm_bo *gbm_import(struct gbm_device *gbm,
 	data.fds[0] = handle->prime_fd;
 	data.strides[0] = handle->stride;
 	data.modifier = handle->modifier;
+	/* Imports may come from other allocators. Inspect their real layout,
+	 * never force a linear modifier onto an existing dma-buf.
+	 */
+	if (force_linear_enabled()) {
+		static std::atomic<unsigned int> samples{0};
+		if (samples.fetch_add(1, std::memory_order_relaxed) < 24)
+			ALOGI("redroid-amd: import %ux%u format=%u stride=%u modifier=0x%016llx",
+			      handle->width, handle->height, handle->format, handle->stride,
+			      static_cast<unsigned long long>(handle->modifier));
+	}
 	bo = gbm_bo_import(gbm, GBM_BO_IMPORT_FD_MODIFIER, &data, 0);
 	#else
 	data.fd = handle->prime_fd;
@@ -210,7 +242,8 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 	struct gbm_bo *bo;
 	struct gralloc_handle_t *handle = gralloc_handle(_handle);
 	int format = get_gbm_format(handle->format);
-	int usage = get_pipe_bind(handle->usage);
+	const bool force_linear = force_linear_enabled();
+	unsigned int usage = get_pipe_bind(handle->usage, force_linear);
 	int width, height;
 
 	width = handle->width;
@@ -244,6 +277,16 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 	handle->stride = gbm_bo_get_stride(bo);
 	#ifdef GBM_BO_IMPORT_FD_MODIFIER
 	handle->modifier = gbm_bo_get_modifier(bo);
+	/* Preserve Mesa's returned layout: do not label a tiled buffer as
+	 * linear. Sample logs so the target can verify the actual modifier.
+	 */
+	if (force_linear) {
+		static std::atomic<unsigned int> samples{0};
+		if (samples.fetch_add(1, std::memory_order_relaxed) < 24)
+			ALOGI("redroid-amd: linear allocation %dx%d format=%u stride=%u flags=0x%x modifier=0x%016llx",
+			      width, height, handle->format, handle->stride, usage,
+			      static_cast<unsigned long long>(handle->modifier));
+	}
 	#endif
 
 	return bo;
@@ -326,6 +369,9 @@ struct gbm_device *gbm_dev_create(void)
 	if (!gbm) {
 		ALOGE("failed to create gbm device");
 		close(fd);
+	} else {
+		ALOGI("redroid-amd: force_linear=%d (build_default=%d)",
+		      force_linear_enabled(), REDROID_GBM_FORCE_LINEAR_DEFAULT);
 	}
 
 	return gbm;

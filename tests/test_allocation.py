@@ -22,6 +22,7 @@ def function(name):
 format_fn = function("get_gbm_format")
 bpp_fn = function("gralloc_gbm_get_bpp")
 alloc_fn = function("gralloc_gbm_bo_create")
+pipe_bind_fn = function("get_pipe_bind")
 
 harness = r"""
 #include <cassert>
@@ -38,6 +39,10 @@ enum {
   HAL_PIXEL_FORMAT_YCbCr_422_SP=16, HAL_PIXEL_FORMAT_YCrCb_420_SP=17,
   HAL_PIXEL_FORMAT_YCbCr_422_I=20
 };
+enum { GRALLOC_USAGE_SW_READ_OFTEN=3, GRALLOC_USAGE_SW_WRITE_OFTEN=0x30,
+       GRALLOC_USAGE_HW_TEXTURE=0x100, GRALLOC_USAGE_HW_RENDER=0x200,
+       GRALLOC_USAGE_HW_COMPOSER=0x800, GRALLOC_USAGE_HW_FB=0x1000 };
+enum { GBM_BO_USE_LINEAR=1, GBM_BO_USE_RENDERING=2, GBM_BO_USE_SCANOUT=4 };
 enum {GBM_FORMAT_ABGR8888=1, GBM_FORMAT_XBGR8888, GBM_FORMAT_RGB888,
  GBM_FORMAT_RGB565, GBM_FORMAT_ARGB8888, GBM_FORMAT_GR88,
  GBM_FORMAT_ABGR16161616F, GBM_FORMAT_ABGR2101010};
@@ -70,6 +75,15 @@ tests = r"""
 int main() {
   gbm_device dev;
   int stride=-1;
+  // Force linear backing while preserving HAL usage translation.
+  assert(get_pipe_bind(0, false) == 0);
+  assert(get_pipe_bind(0, true) == GBM_BO_USE_LINEAR);
+  assert(get_pipe_bind(GRALLOC_USAGE_HW_TEXTURE, false) == GBM_BO_USE_RENDERING);
+  assert(get_pipe_bind(GRALLOC_USAGE_HW_TEXTURE, true) ==
+         (GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING));
+  assert(get_pipe_bind(GRALLOC_USAGE_HW_COMPOSER, true) ==
+         (GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING | GBM_BO_USE_SCANOUT));
+  assert(get_pipe_bind(GRALLOC_USAGE_SW_WRITE_OFTEN, false) == GBM_BO_USE_LINEAR);
   // New formats that commonly appear in GPU mode.
   assert(get_gbm_format(HAL_PIXEL_FORMAT_RGBA_1010102) == GBM_FORMAT_ABGR2101010);
   assert(gralloc_gbm_get_bpp(HAL_PIXEL_FORMAT_RGBA_1010102) == 4);
@@ -98,7 +112,7 @@ int main() {
 with tempfile.TemporaryDirectory() as d:
     f = Path(d) / "test.cpp"
     exe = Path(d) / "test"
-    f.write_text("\n".join([harness, format_fn, bpp_fn, alloc_fn, tests]))
+    f.write_text("\n".join([harness, format_fn, bpp_fn, pipe_bind_fn, alloc_fn, tests]))
     subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=undefined", "-fno-sanitize-recover=undefined",
                     str(f), "-o", str(exe)], check=True)
@@ -106,4 +120,4 @@ with tempfile.TemporaryDirectory() as d:
 # Check that the HAL caller cannot report a valid handle on failure.
 caller = (root / 'gralloc.cpp').read_text()
 assert 'err = errno ? -errno : -ENOMEM;' in caller
-print("PASS: 10-bit RGBA, FP16, unsupported formats, null stride, allocation failure/errno")
+print("PASS: 10-bit RGBA, FP16, unsupported formats, null stride, allocation failure/errno, force-linear flags")

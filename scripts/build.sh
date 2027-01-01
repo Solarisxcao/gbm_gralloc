@@ -3,7 +3,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root=$PWD
-base=${BASE_IMAGE:-redroid/redroid:14.0.0_64only-latest}
+base=${BASE_IMAGE:-redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa}
+force_linear_default=${GBM_FORCE_LINEAR_DEFAULT:-1}
+[[ "$force_linear_default" == 0 || "$force_linear_default" == 1 ]] || { echo "GBM_FORCE_LINEAR_DEFAULT must be 0 or 1" >&2; exit 1; }
 tag=${AOSP_TAG:-android-14.0.0_r1}
 ndk_version=${NDK_VERSION:-26.3.11579264}
 ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/ndk/$ndk_version"
@@ -92,6 +94,7 @@ grep -F '[libcutils.so]' "$work/runtime/libcutils.so.dynamic"
 grep -F '[libgbm.so.1]' "$original.dynamic"
 
 "$cxx" -std=gnu++17 -O2 -fPIC -shared -static-libstdc++ \
+  -DREDROID_GBM_FORCE_LINEAR_DEFAULT="$force_linear_default" \
   -I"$work/deps/hardware/include" \
   -I"$work/deps/hardware/include_all" \
   -I"$work/deps/core/libcutils/include" \
@@ -111,8 +114,8 @@ grep -F '[libgbm.so.1]' "$original.dynamic"
 "$nm" -D --defined-only "$root/dist/gralloc.gbm.so" > "$work/new.exports"
 python3 scripts/verify_elf.py "$root/dist" "$work/original.exports" "$work/new.exports"
 
-printf 'BASE_IMAGE=%s\nUPSTREAM_GBM_COMMIT=a8874a18ad7884ea713f45047efad080fe973712\nAOSP_TAG=%s\nNDK_VERSION=%s\n' \
-  "$digest" "$tag" "$ndk_version" > "$root/dist/build-info.txt"
+printf 'BASE_IMAGE=%s\nUPSTREAM_GBM_COMMIT=a8874a18ad7884ea713f45047efad080fe973712\nAOSP_TAG=%s\nNDK_VERSION=%s\nGBM_FORCE_LINEAR_DEFAULT=%s\n' \
+  "$digest" "$tag" "$ndk_version" "$force_linear_default" > "$root/dist/build-info.txt"
 cat "$work/headers.txt" >> "$root/dist/build-info.txt"
 cat > "$root/dist/Dockerfile" <<DOCKERFILE
 FROM $digest
