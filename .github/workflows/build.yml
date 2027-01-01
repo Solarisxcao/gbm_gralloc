@@ -1,14 +1,14 @@
-name: Build ReDroid 14 GBM HAL (x86_64)
+name: Build ReDroid 14 GBM HAL (YUV trace)
 
 on:
   push:
-    branches: [master, main, amd-gbm]
+    branches: [yuv-trace]
   workflow_dispatch:
     inputs:
       base_image:
         description: 'Public Android 14 x86_64 ReDroid image (tag or digest)'
         required: false
-        default: 'redroid/redroid:14.0.0_64only-latest'
+        default: 'redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa'
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      BASE_IMAGE: ${{ inputs.base_image || 'redroid/redroid:14.0.0_64only-latest' }}
+      BASE_IMAGE: ${{ inputs.base_image || 'redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa' }}
       NDK_VERSION: '26.3.11579264'
       AOSP_TAG: android-14.0.0_r1
     steps:
@@ -54,7 +54,7 @@ jobs:
       - name: Upload verified ELF and image build recipe
         uses: actions/upload-artifact@v4
         with:
-          name: redroid14-gbm-x86_64
+          name: redroid14-gbm-x86_64-yuv-trace
           path: dist/
           if-no-files-found: error
           retention-days: 14

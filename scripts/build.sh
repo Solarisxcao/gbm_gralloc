@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 root=$PWD
-base=${BASE_IMAGE:-redroid/redroid:14.0.0_64only-latest}
+base=${BASE_IMAGE:-redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa}
 tag=${AOSP_TAG:-android-14.0.0_r1}
 ndk_version=${NDK_VERSION:-26.3.11579264}
 ndk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/ndk/$ndk_version"
@@ -111,7 +111,7 @@ grep -F '[libgbm.so.1]' "$original.dynamic"
 "$nm" -D --defined-only "$root/dist/gralloc.gbm.so" > "$work/new.exports"
 python3 scripts/verify_elf.py "$root/dist" "$work/original.exports" "$work/new.exports"
 
-printf 'BASE_IMAGE=%s\nUPSTREAM_GBM_COMMIT=a8874a18ad7884ea713f45047efad080fe973712\nAOSP_TAG=%s\nNDK_VERSION=%s\n' \
+printf 'BASE_IMAGE=%s\nUPSTREAM_GBM_COMMIT=a8874a18ad7884ea713f45047efad080fe973712\nAOSP_TAG=%s\nNDK_VERSION=%s\nGBM_YUV_TRACE=1\n' \
   "$digest" "$tag" "$ndk_version" > "$root/dist/build-info.txt"
 cat "$work/headers.txt" >> "$root/dist/build-info.txt"
 cat > "$root/dist/Dockerfile" <<DOCKERFILE

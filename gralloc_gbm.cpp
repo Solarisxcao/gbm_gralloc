@@ -44,6 +44,7 @@
 #include "gralloc_gbm_priv.h"
 #include <android/gralloc_handle.h>
 
+#include <atomic>
 #include <unordered_map>
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
@@ -146,6 +147,35 @@ static int gralloc_gbm_get_bpp(int format)
 	return bpp;
 }
 
+/* Diagnostic-only sampling. Include opaque/flexible video formats as well
+ * as YV12 and legacy YUV. No buffer contents or process pointers are logged.
+ */
+static bool trace_video_format(uint32_t format)
+{
+	switch (format) {
+	case HAL_PIXEL_FORMAT_YV12:
+	case HAL_PIXEL_FORMAT_YCrCb_420_SP:
+	case HAL_PIXEL_FORMAT_YCbCr_422_SP:
+	case HAL_PIXEL_FORMAT_YCbCr_422_I:
+	case 0x22: /* IMPLEMENTATION_DEFINED */
+	case 0x23: /* YCbCr_420_888 */
+	case 0x36: /* YCBCR_P010 */
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool trace_sample(uint32_t format, std::atomic<unsigned> &video,
+			 std::atomic<unsigned> &other)
+{
+	if (trace_video_format(format)) {
+		const unsigned n = video.fetch_add(1, std::memory_order_relaxed);
+		return n < 96 || n % 256 == 0;
+	}
+	return other.fetch_add(1, std::memory_order_relaxed) < 16;
+}
+
 static unsigned int get_pipe_bind(int usage)
 {
 	unsigned int bind = 0;
@@ -201,6 +231,26 @@ static struct gbm_bo *gbm_import(struct gbm_device *gbm,
 	bo = gbm_bo_import(gbm, GBM_BO_IMPORT_FD, &data, 0);
 	#endif
 
+	/* The GBM handle ABI has one dma-buf fd; inspect real imports, not
+	 * an assumed video format or an invented modifier.
+	 */
+	const int saved_errno = errno;
+	static std::atomic<unsigned> video_imports{0}, other_imports{0};
+	if (trace_sample(handle->format, video_imports, other_imports) || !bo) {
+		#ifdef GBM_BO_IMPORT_FD_MODIFIER
+		ALOGI("YUVTRACE IMPORT fmt=0x%x fourcc=0x%x size=%ux%u bo=%ux%u usage=0x%x stride=%u fds=%d modifier=0x%016llx ok=%d errno=%d",
+		      handle->format, static_cast<unsigned>(format), handle->width, handle->height,
+		      data.width, data.height, handle->usage, handle->stride,
+		      _handle->numFds, static_cast<unsigned long long>(handle->modifier),
+		      bo != NULL, bo ? 0 : saved_errno);
+		#else
+		ALOGI("YUVTRACE IMPORT fmt=0x%x fourcc=0x%x size=%ux%u bo=%ux%u usage=0x%x stride=%u fds=%d modifier=unavailable ok=%d errno=%d",
+		      handle->format, static_cast<unsigned>(format), handle->width, handle->height,
+		      data.width, data.height, handle->usage, handle->stride,
+		      _handle->numFds, bo != NULL, bo ? 0 : saved_errno);
+		#endif
+	}
+	errno = saved_errno;
 	return bo;
 }
 
@@ -246,6 +296,21 @@ static struct gbm_bo *gbm_alloc(struct gbm_device *gbm,
 	handle->modifier = gbm_bo_get_modifier(bo);
 	#endif
 
+	const int saved_errno = errno;
+	static std::atomic<unsigned> video_allocs{0}, other_allocs{0};
+	if (trace_sample(handle->format, video_allocs, other_allocs)) {
+		#ifdef GBM_BO_IMPORT_FD_MODIFIER
+		ALOGI("YUVTRACE ALLOC fmt=0x%x fourcc=0x%x size=%ux%u bo=%dx%d usage=0x%x flags=0x%x stride=%u modifier=0x%016llx",
+		      handle->format, static_cast<unsigned>(format), handle->width, handle->height,
+		      width, height, handle->usage, static_cast<unsigned>(usage), handle->stride,
+		      static_cast<unsigned long long>(handle->modifier));
+		#else
+		ALOGI("YUVTRACE ALLOC fmt=0x%x fourcc=0x%x size=%ux%u bo=%dx%d usage=0x%x flags=0x%x stride=%u modifier=unavailable",
+		      handle->format, static_cast<unsigned>(format), handle->width, handle->height,
+		      width, height, handle->usage, static_cast<unsigned>(usage), handle->stride);
+		#endif
+	}
+	errno = saved_errno;
 	return bo;
 }
 
@@ -285,8 +350,23 @@ static int gbm_map(buffer_handle_t handle, int enable_write, void **addr)
 	*addr = gbm_bo_map(bo, 0, 0, gbm_bo_get_width(bo), gbm_bo_get_height(bo),
 	                   flags, &stride, &bo_data->map_data);
 	ALOGV("mapped bo %p at %p", bo, *addr);
-	if (*addr == NULL)
+	if (*addr == NULL) {
+		const int saved_errno = errno;
+		const struct gralloc_handle_t *hnd = gralloc_handle(handle);
+		ALOGE("YUVTRACE MAP_FAIL fmt=0x%x size=%ux%u stride=%u errno=%d",
+		      hnd->format, hnd->width, hnd->height, hnd->stride, saved_errno);
+		errno = saved_errno;
 		return -ENOMEM;
+	}
+
+	const int saved_errno = errno;
+	const struct gralloc_handle_t *hnd = gralloc_handle(handle);
+	static std::atomic<unsigned> video_maps{0}, other_maps{0};
+	if (trace_sample(hnd->format, video_maps, other_maps))
+		ALOGI("YUVTRACE MAP fmt=0x%x size=%ux%u handle_stride=%u bo_stride=%u map_stride=%u write=%d",
+		      hnd->format, hnd->width, hnd->height, hnd->stride,
+		      gbm_bo_get_stride(bo), stride, enable_write);
+	errno = saved_errno;
 
 	assert(stride == gbm_bo_get_stride(bo));
 
@@ -377,6 +457,8 @@ buffer_handle_t gralloc_gbm_bo_create(struct gbm_device *gbm,
 	 * In particular, never guess a stride for an unknown pixel format.
 	 */
 	if (bpp <= 0 || !get_gbm_format(format) || !stride) {
+		ALOGE("YUVTRACE REJECT fmt=0x%x size=%dx%d usage=0x%x bpp=%d stride_arg=%d",
+		      static_cast<unsigned>(format), width, height, static_cast<unsigned>(usage), bpp, stride != NULL);
 		ALOGE("redroid-amd: unsupported buffer format %d or invalid stride", format);
 		errno = EINVAL;
 		return NULL;
@@ -503,8 +585,13 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 	ALOGV("handle %p, hnd %p, usage 0x%x", handle, hnd, usage);
 
 	err = gralloc_gbm_bo_lock(handle, usage, x, y, w, h, &addr);
-	if (err)
+	if (err) {
+		const int saved_errno = errno;
+		ALOGE("YUVTRACE LOCK_YCBCR_FAIL fmt=0x%x size=%ux%u stride=%u ret=%d",
+		      hnd->format, hnd->width, hnd->height, hnd->stride, err);
+		errno = saved_errno;
 		return err;
+	}
 
 	memset(ycbcr->reserved, 0, sizeof(ycbcr->reserved));
 
@@ -533,5 +620,31 @@ int gralloc_gbm_bo_lock_ycbcr(buffer_handle_t handle,
 		return -EINVAL;
 	}
 
+	/* Diagnostic only: compare the existing advertised plane layout with
+	 * the real allocation pitch. Deliberately do NOT change the offsets.
+	 */
+	const int saved_errno = errno;
+	static std::atomic<unsigned> video_locks{0}, other_locks{0};
+	if (trace_sample(hnd->format, video_locks, other_locks)) {
+		const uint64_t reported_cr = uint64_t(ycbcr->ystride) * hnd->height;
+		const uint64_t reported_cb = hnd->format == HAL_PIXEL_FORMAT_YV12 ?
+			reported_cr + uint64_t(ycbcr->cstride) * hnd->height / 2 :
+			reported_cr + 1;
+		ALOGI("YUVTRACE LOCK_YCBCR fmt=0x%x size=%ux%u handle_stride=%u ystride=%zu cstride=%zu chroma_step=%zu cr_offset=%llu cb_offset=%llu",
+		      hnd->format, hnd->width, hnd->height, hnd->stride,
+		      ycbcr->ystride, ycbcr->cstride, ycbcr->chroma_step,
+		      static_cast<unsigned long long>(reported_cr),
+		      static_cast<unsigned long long>(reported_cb));
+		if (hnd->format == HAL_PIXEL_FORMAT_YV12 && hnd->stride != ycbcr->ystride) {
+			const uint64_t actual_y = hnd->stride;
+			const uint64_t expected_c = (actual_y / 2 + 15) & ~uint64_t(15);
+			ALOGW("YUVTRACE YV12_PITCH_MISMATCH logical_width=%u actual_y_stride=%u reported_y_stride=%zu expected_c_stride=%llu expected_cr_offset=%llu expected_cb_offset=%llu",
+			      hnd->width, hnd->stride, ycbcr->ystride,
+			      static_cast<unsigned long long>(expected_c),
+			      static_cast<unsigned long long>(actual_y * hnd->height),
+			      static_cast<unsigned long long>(actual_y * hnd->height + expected_c * hnd->height / 2));
+		}
+	}
+	errno = saved_errno;
 	return 0;
 }
