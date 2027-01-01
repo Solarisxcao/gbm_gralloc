@@ -31,11 +31,24 @@ jobs:
           persist-credentials: false
       - name: Test allocation logic (no GPU required)
         run: python3 tests/test_allocation.py
-      - name: Install small build dependencies
+      - name: Install pinned Android NDK
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends git python3
-          sdkmanager --install "ndk;$NDK_VERSION"
+          set -euo pipefail
+          command -v git
+          command -v curl
+          command -v unzip
+          command -v python3
+          mkdir -p "$RUNNER_TEMP/android-ndk"
+          ndk_zip="$RUNNER_TEMP/android-ndk-r26d-linux.zip"
+          # Official Android NDK r26d archive, checked against the published checksum.
+          # https://github.com/android/ndk/wiki/Unsupported-Downloads#r26d
+          curl --fail --location --retry 3 --retry-delay 2 --output "$ndk_zip" https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          printf '%s  %s\n' fcdad75a765a46a9cf6560353f480db251d14765 "$ndk_zip" | sha1sum --check -
+          unzip -q "$ndk_zip" -d "$RUNNER_TEMP/android-ndk"
+          rm "$ndk_zip"
+          ndk="$RUNNER_TEMP/android-ndk/android-ndk-r26d"
+          grep -Fqx "Pkg.Revision = $NDK_VERSION" "$ndk/source.properties"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
       - name: Build and inspect Android HAL against the selected image
         run: bash scripts/build.sh
       - name: Upload verified ELF and image build recipe
