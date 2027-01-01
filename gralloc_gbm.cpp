@@ -371,6 +371,17 @@ buffer_handle_t gralloc_gbm_bo_create(struct gbm_device *gbm,
 {
 	struct gbm_bo *bo;
 	native_handle_t *handle;
+	const int bpp = gralloc_gbm_get_bpp(format);
+
+	/* Reject layouts we cannot describe before allocating or dividing.
+	 * In particular, never guess a stride for an unknown pixel format.
+	 */
+	if (bpp <= 0 || !get_gbm_format(format) || !stride) {
+		ALOGE("redroid-amd: unsupported buffer format %d or invalid stride", format);
+		errno = EINVAL;
+		return NULL;
+	}
+	*stride = 0;
 
 	handle = gralloc_handle_create(width, height, format, usage);
 	if (!handle)
@@ -378,14 +389,16 @@ buffer_handle_t gralloc_gbm_bo_create(struct gbm_device *gbm,
 
 	bo = gbm_alloc(gbm, handle);
 	if (!bo) {
+		const int alloc_errno = errno ? errno : ENOMEM;
 		native_handle_delete(handle);
+		errno = alloc_errno;
 		return NULL;
 	}
 
 	gbm_bo_handle_map.emplace(handle, bo);
 
 	/* in pixels */
-	*stride = gralloc_handle(handle)->stride / gralloc_gbm_get_bpp(format);
+	*stride = gralloc_handle(handle)->stride / bpp;
 
 	return handle;
 }

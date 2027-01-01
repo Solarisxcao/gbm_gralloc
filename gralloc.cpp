@@ -196,9 +196,10 @@ static int gbm_mod_alloc_gpu0(alloc_device_t *dev,
 
 	pthread_mutex_lock(&dmod->mutex);
 
+	errno = 0;
 	*handle = gralloc_gbm_bo_create(dmod->gbm, w, h, format, usage, stride);
 	if (!*handle)
-		err = -errno;
+		err = errno ? -errno : -ENOMEM;
 
 	ALOGV("buffer %p usage = %08x", *handle, usage);
 	pthread_mutex_unlock(&dmod->mutex);

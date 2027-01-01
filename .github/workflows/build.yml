@@ -1,0 +1,47 @@
+name: Build ReDroid 14 GBM HAL (x86_64)
+
+on:
+  push:
+    branches: [master, main, amd-gbm]
+  workflow_dispatch:
+    inputs:
+      base_image:
+        description: 'Public Android 14 x86_64 ReDroid image (tag or digest)'
+        required: false
+        default: 'redroid/redroid:14.0.0_64only-latest'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE_IMAGE: ${{ inputs.base_image || 'redroid/redroid:14.0.0_64only-latest' }}
+      NDK_VERSION: '26.3.11579264'
+      AOSP_TAG: android-14.0.0_r1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test allocation logic (no GPU required)
+        run: python3 tests/test_allocation.py
+      - name: Install small build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git python3
+          sdkmanager --install "ndk;$NDK_VERSION"
+      - name: Build and inspect Android HAL against the selected image
+        run: bash scripts/build.sh
+      - name: Upload verified ELF and image build recipe
+        uses: actions/upload-artifact@v4
+        with:
+          name: redroid14-gbm-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
